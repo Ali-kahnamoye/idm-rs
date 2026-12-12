@@ -1,0 +1,24 @@
+# Rust build output
+/target/
+**/*.rs.bk
+
+# Local build artifacts and runtime data
+/dist/
+/test-downloads/
+
+# Extension signing key — a private key must never enter the repository
+browser-ext/key.pem
+*.pem
+
+# Partial downloads and resume sidecars
+*.idmrs
+*.idmrs.part
+
+# Agent/coordination artifacts (ruflo, claude-flow, claude)
+/.claude/
+/.claude-flow/
+/.swarm/
+
+# Windows junk
+Thumbs.db
+Desktop.ini

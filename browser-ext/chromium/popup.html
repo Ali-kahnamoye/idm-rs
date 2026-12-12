@@ -1,0 +1,93 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; width: 320px; font-family: "Segoe UI", system-ui, sans-serif;
+    background: #0b0e14; color: #e8edf7;
+  }
+  .wrap { padding: 16px; }
+  .head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .logo {
+    width: 36px; height: 36px; border-radius: 10px;
+    background: linear-gradient(135deg, #4f8cff, #8b5cf6);
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 18px; color: white;
+  }
+  .title { font-size: 15px; font-weight: 600; letter-spacing: .2px; }
+  .sub { font-size: 10.5px; color: #8a94a8; margin-top: 1px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #64748b; margin-left: auto; }
+  .dot.on { background: #34d399; box-shadow: 0 0 8px #34d39988; }
+  .card { background: #131722; border: 1px solid #232b3a; border-radius: 12px; padding: 12px; }
+  .label { font-size: 10px; text-transform: uppercase; letter-spacing: .8px; color: #8a94a8; margin-bottom: 6px; }
+  .url { font-size: 11px; color: #c3cbda; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  button.primary {
+    width: 100%; margin-top: 10px; padding: 10px 12px; border: 0; border-radius: 9px;
+    background: linear-gradient(135deg, #4f8cff, #8b5cf6); color: white;
+    font-weight: 600; font-size: 12.5px; cursor: pointer;
+  }
+  button.primary:hover { filter: brightness(1.1); }
+  button.primary:active { transform: translateY(1px); }
+  .input { display: flex; gap: 6px; margin-top: 8px; }
+  .input input {
+    flex: 1; min-width: 0; background: #0f141e; border: 1px solid #232b3a; color: #e8edf7;
+    border-radius: 8px; padding: 8px 10px; font-size: 11.5px; outline: none;
+  }
+  .input input:focus { border-color: #4f8cff88; }
+  .input button {
+    background: #1b2230; border: 1px solid #232b3a; color: #cfd7e6; border-radius: 8px;
+    padding: 8px 10px; font-size: 11.5px; cursor: pointer;
+  }
+  .input button:hover { border-color: #4f8cff88; color: white; }
+  .row { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; font-size: 11.5px; color: #aab3c5; }
+  .switch { position: relative; width: 34px; height: 19px; }
+  .switch input { display: none; }
+  .slider { position: absolute; inset: 0; background: #1b2230; border-radius: 20px; transition: .18s; }
+  .slider:before { content: ""; position: absolute; width: 13px; height: 13px; border-radius: 50%; background: #8a94a8; top: 3px; left: 3px; transition: .18s; }
+  .switch input:checked + .slider { background: #4f8cff55; }
+  .switch input:checked + .slider:before { transform: translateX(15px); background: #4f8cff; }
+  .status { margin-top: 10px; font-size: 10.5px; color: #8a94a8; min-height: 13px; }
+  .status.ok { color: #34d399; }
+  .status.err { color: #f87171; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="head">
+      <div class="logo">↓</div>
+      <div>
+        <div class="title">IDM-RS</div>
+        <div class="sub">Browser connector</div>
+      </div>
+      <div id="dot" class="dot" title="Native host status"></div>
+    </div>
+
+    <div class="card">
+      <div class="label">Current page</div>
+      <div id="pageUrl" class="url">…</div>
+      <button id="sendPage" class="primary">Download this page</button>
+    </div>
+
+    <div class="card" style="margin-top:10px">
+      <div class="label">Direct link</div>
+      <div class="input">
+        <input id="link" placeholder="https://example.com/file.zip" spellcheck="false" />
+        <button id="sendLink">Send</button>
+      </div>
+      <div id="status" class="status"></div>
+    </div>
+
+    <div class="row">
+      <span>Take over browser downloads</span>
+      <label class="switch">
+        <input id="takeover" type="checkbox" />
+        <span class="slider"></span>
+      </label>
+    </div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

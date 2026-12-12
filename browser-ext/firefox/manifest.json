@@ -1,0 +1,41 @@
+{
+  "manifest_version": 2,
+  "name": "IDM-RS Connector",
+  "version": "1.0.0",
+  "description": "Send links from Firefox to the IDM-RS download manager.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "idmrs@local",
+      "strict_min_version": "109.0"
+    }
+  },
+  "permissions": [
+    "contextMenus",
+    "menus",
+    "nativeMessaging",
+    "storage",
+    "cookies",
+    "downloads",
+    "tabs",
+    "activeTab",
+    "notifications",
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": false
+  },
+  "browser_action": {
+    "default_title": "Send to IDM-RS",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "48": "icon48.png",
+      "128": "icon128.png"
+    }
+  },
+  "icons": {
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}

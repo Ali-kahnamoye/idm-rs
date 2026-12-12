@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "IDM-RS Connector",
+  "short_name": "IDM-RS",
+  "version": "1.0.0",
+  "description": "Send links from your browser to the IDM-RS download manager.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA120+uIGKDRQ8g6Dg5LXYyY9z8MbS4Ft6BLyLicmO89g8p+aor/XvIzTZaSUDEnkQDnVc+pj2k7H1z/E/CvGLkOJXsyP5mqqYyDULiDFkDBfdded8eD6uFZYg0IEckuxAuMLFV41l5DYYyoF8i19Wcqv3xUxPsFvl6aNpG5UoPpztbTwC3HNssbjl32fcNCRnBsdw96sFwZ1UyvSE6BwnEM/e11oiRrGr6iiWXnrgvtNoaLL4poU8gn+cNeL1nRzlgQJ4kwgIZq1Ufu/+rAikGIfxMRnRe61GjTvRA10tbnc6zspBYM+X0XhaTcgm3D137i6nzF4p1TI5Oe2D40+izQIDAQAB",
+  "permissions": [
+    "contextMenus",
+    "nativeMessaging",
+    "storage",
+    "cookies",
+    "downloads",
+    "tabs",
+    "activeTab",
+    "notifications"
+  ],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js" },
+  "action": {
+    "default_title": "Send to IDM-RS",
+    "default_popup": "popup.html",
+    "default_icon": { "48": "icon48.png", "128": "icon128.png" }
+  },
+  "icons": { "48": "icon48.png", "128": "icon128.png" }
+}
