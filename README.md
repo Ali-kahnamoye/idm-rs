@@ -1,6 +1,5 @@
 # IDM-RS
 
-[فارسی: README.fa.md](README.fa.md)
 
 A fast, lightweight, animated download manager for Windows, written in Rust.
 An independent re-implementation of the classic IDM workflow — not a fork, not a wrapper, and it
