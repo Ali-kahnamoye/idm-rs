@@ -107,6 +107,14 @@ pub struct Settings {
     pub user_agent: String,
     pub lanes: Vec<LaneCfg>,
     pub last_url_dir: String,
+    #[serde(default)]
+    pub yt_dir: String,
+    #[serde(default)]
+    pub yt_proxy: String,
+    #[serde(default)]
+    pub yt_cookies: String,
+    #[serde(default)]
+    pub yt_quality: String,
 }
 
 impl Default for Settings {
@@ -127,6 +135,10 @@ impl Default for Settings {
             user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) IDM-RS/1.0".into(),
             lanes: Vec::new(),
             last_url_dir: String::new(),
+            yt_dir: String::new(),
+            yt_proxy: String::new(),
+            yt_cookies: String::new(),
+            yt_quality: "1080".into(),
         }
     }
 }
