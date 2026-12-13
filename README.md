@@ -15,6 +15,9 @@ contains no IDM code.
   clipboard capture, SHA-256 verification.
 - Browser integration: right-click **Download with IDM-RS** in Chrome/Edge, popup to send the current
   page or a pasted link, optional takeover of browser downloads.
+- **YouTube tab** (v1.1.0): paste a link, pick a format up to 4K/8K and queue it — any duration, no
+  length cap. IDM-RS drives `yt-dlp.exe` for the signed stream URLs and `ffmpeg` to mux DASH
+  video+audio; progress, speed and ETA land in the same UI.
 - Custom animated UI (eframe/egui): dark + light themes, sliding nav, shimmering progress,
   segment map, live speed sparkline, toasts, modal transitions.
 
@@ -53,6 +56,9 @@ Command line:
 | `--smoke <seconds>` | Close automatically after N seconds. |
 | `--native-host` | Internal: native-messaging host mode used by the browser extension (stdio, length-prefixed JSON). |
 | `--add-file <json>` | Internal: queue downloads from a JSON payload (used by the native host when the app is not running). |
+| `--minimized` | Start minimized (used by the Windows Run key). |
+| `--yt-check <url>` | Probe a YouTube (or any yt-dlp supported) link and print title/duration/formats, then exit. |
+| `--yt-get <url>` | Probe and download through the YouTube engine; combine with `--yt-dir <dir>`, `--yt-quality 1080`, `--yt-proxy http://127.0.0.1:10808`. |
 
 Examples:
 
@@ -116,6 +122,29 @@ verifies SHA-256 of every downloaded file:
 
 See `dist/selftest.log` for the last run.
 
+## YouTube downloads
+
+The **YouTube** page in the sidebar queues media that plain HTTP can't fetch:
+
+1. Paste a watch link and press **Fetch info** — IDM-RS asks `yt-dlp` for the real formats
+   (title, duration, every height the uploader provides, 2160p/4320p included).
+2. Pick a quality, optionally *Audio only* (m4a) or burned-in subtitles, then **Download**.
+3. Progress, speed, ETA and the final file path appear in the same animated UI.
+
+Nothing is re-encoded: video and audio are downloaded as separate DASH streams and muxed by
+`ffmpeg` into MP4, which is what makes 1080p+ possible. There is no duration limit — two, three,
+six-hour videos work the same way, and partial files resume if the connection drops.
+
+Two helper binaries are needed (they are intentionally *not* bundled in the repo):
+
+| Binary | Where to get it | Where IDM-RS looks |
+|---|---|---|
+| `yt-dlp.exe` | github.com/yt-dlp/yt-dlp/releases/latest | next to `IDM-RS.exe`, on `PATH`, `%LOCALAPPDATA%\hermes\tools\yt-dlp\` |
+| `ffmpeg.exe` | gyan.dev / BtbN builds | same folder as `yt-dlp.exe`, on `PATH` |
+
+If YouTube is blocked on your network, put a proxy in the YouTube settings panel
+(`http://127.0.0.1:10808` for v2rayN's mixed port, `socks5://...` also works) or pass `--yt-proxy`.
+
 ## Architecture
 
 ```
@@ -133,7 +162,8 @@ post-download merge step.
 ## Limitations (v1)
 
 - HTTP/HTTPS only (no FTP).
-- No browser extension/native-messaging host, video sniffer, site grabber or kernel driver.
+- No built-in stream extractor: YouTube/streaming sites need the external `yt-dlp.exe` sidecar.
+- No site grabber or kernel driver.
 - One file per task; no archive extraction.
 - Windows-only (uses `seek_write`, `explorer.exe`, Segoe UI fonts).
 

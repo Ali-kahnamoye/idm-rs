@@ -3,6 +3,7 @@ use crate::model::*;
 use crate::native;
 use crate::theme::{self, lerp_color, Palette, Icon};
 use crate::util;
+use crate::youtube::{self, JobStatus, Yt};
 use eframe::egui::{
     self, Align, Align2, Color32, Context, Frame, Id, Layout, Margin, Pos2, Rect, Response,
     Rounding, ScrollArea, Sense, Stroke, TextEdit, Ui, Vec2,
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Downloads,
+    YouTube,
     Completed,
     Scheduled,
     Settings,
@@ -61,6 +63,7 @@ pub struct App {
     page: Page,
     settings: Settings,
     settings_dirty: bool,
+    yt: Yt,
     search: String,
     add: AddDialog,
     expanded: HashSet<u64>,
@@ -85,6 +88,8 @@ pub struct App {
     smoke_until: Option<Instant>,
     demo: bool,
     demo_ids: Vec<u64>,
+    start_minimized: bool,
+    min_done: bool,
 }
 
 fn cat_color(cat: util::Category, p: &Palette) -> Color32 {
@@ -189,6 +194,45 @@ fn labeled_input(ui: &mut Ui, p: &Palette, label: &str, value: &mut String, hint
     text_input(ui, p, value, hint, multiline);
 }
 
+
+fn pill(ui: &mut Ui, p: &Palette, text: &str, selected: bool, enabled: bool) -> Response {
+    let w = theme::measure(ui.ctx(), text, theme::semibold(12.0)) + 24.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
+    let bg = if selected {
+        p.accent
+    } else if enabled {
+        p.input
+    } else {
+        p.card
+    };
+    ui.painter().rect_filled(rect, Rounding::same(8.0), bg);
+    ui.painter().rect_stroke(
+        rect,
+        Rounding::same(8.0),
+        Stroke::new(1.0, if selected { p.accent } else { p.border }),
+    );
+    let fg = if selected {
+        Color32::WHITE
+    } else if enabled {
+        p.text
+    } else {
+        p.muted.gamma_multiply(0.6)
+    };
+    theme::text_center(
+        ui.painter(),
+        ui.ctx(),
+        rect.center(),
+        text,
+        theme::semibold(12.0),
+        fg,
+        rect.width() - 6.0,
+    );
+    if resp.hovered() && enabled {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
 impl App {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -198,12 +242,14 @@ impl App {
         demo: bool,
         page: Option<String>,
         dialog: bool,
+        start_minimized: bool,
     ) -> App {
         theme::install_fonts(&cc.egui_ctx);
         let settings = mgr.settings.lock().unwrap().clone();
         let mut page0 = Page::Downloads;
         if let Some(p) = page.as_deref() {
             page0 = match p.to_ascii_lowercase().as_str() {
+                "youtube" | "yt" => Page::YouTube,
                 "completed" => Page::Completed,
                 "scheduler" | "scheduled" => Page::Scheduled,
                 "settings" => Page::Settings,
@@ -216,6 +262,21 @@ impl App {
             page: page0,
             settings: settings.clone(),
             settings_dirty: false,
+            yt: {
+                let exe_dir = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+                let mut y = Yt::new(
+                    youtube::Tools::detect(exe_dir.as_deref()),
+                    settings.yt_dir.clone(),
+                    settings.yt_proxy.clone(),
+                );
+                y.cookies = settings.yt_cookies.clone();
+                if !settings.yt_quality.is_empty() {
+                    y.quality = settings.yt_quality.clone();
+                }
+                y
+            },
             search: String::new(),
             add: AddDialog {
                 open: false,
@@ -254,6 +315,8 @@ impl App {
             smoke_until: smoke.map(|s| Instant::now() + Duration::from_secs(s)),
             demo,
             demo_ids: Vec::new(),
+            start_minimized,
+            min_done: false,
         };
         if demo {
             app.demo_ids = app.seed_demo();
@@ -632,8 +695,10 @@ impl App {
                     .iter()
                     .filter(|t| t.status() == Status::Queued)
                     .count();
-                let items: [(Page, Icon, &str, Option<usize>); 5] = [
+                let yt_active = self.yt.active_jobs();
+                let items: [(Page, Icon, &str, Option<usize>); 6] = [
                     (Page::Downloads, Icon::Download, "Downloads", Some(active_count + queued)),
+                    (Page::YouTube, Icon::Play, "YouTube", Some(yt_active)),
                     (Page::Completed, Icon::Check, "Completed", None),
                     (Page::Scheduled, Icon::Clock, "Scheduler", None),
                     (Page::Settings, Icon::Gear, "Settings", None),
@@ -702,7 +767,7 @@ impl App {
 
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.label(
-                        egui::RichText::new("v1.0.0  ·  Rust + egui")
+                        egui::RichText::new("v1.1.0  ·  Rust + egui")
                             .font(theme::regular(10.0))
                             .color(p.muted.gamma_multiply(0.8)),
                     );
@@ -822,12 +887,19 @@ impl App {
                         "Completed".to_string(),
                         format!("{} items in history", self.mgr.history.lock().unwrap().len()),
                     ),
+                    Page::YouTube => (
+                        "YouTube".to_string(),
+                        format!(
+                            "{} fetching  ·  yt-dlp + ffmpeg  ·  any length, up to 4K/8K",
+                            self.yt.active_jobs()
+                        ),
+                    ),
                     Page::Scheduled => ("Scheduler".to_string(), "Timed queue control".to_string()),
                     Page::Settings => (
                         "Settings".to_string(),
                         "Engine, network lanes, appearance".to_string(),
                     ),
-                    Page::About => ("About".to_string(), "IDM-RS 1.0.0".to_string()),
+                    Page::About => ("About".to_string(), "IDM-RS 1.1.0".to_string()),
                 };
                 theme::page_title(ui.painter(), ui.ctx(), rect, &title, &sub, p);
 
@@ -965,6 +1037,7 @@ impl App {
                     ui.add_space((1.0 - fade) * 10.0);
                     match self.page {
                         Page::Downloads => self.page_downloads(ui, p),
+                        Page::YouTube => self.page_youtube(ui, p),
                         Page::Completed => self.page_completed(ui, p),
                         Page::Scheduled => self.page_scheduled(ui, p),
                         Page::Settings => self.page_settings(ui, p),
@@ -972,6 +1045,322 @@ impl App {
                     }
                 });
             });
+    }
+
+    // ------------------------------------------------------------------ youtube
+    fn page_youtube(&mut self, ui: &mut Ui, p: &Palette) {
+        self.yt.poll();
+        if self.yt.active_jobs() > 0 {
+            ui.ctx().request_repaint_after(Duration::from_millis(300));
+        }
+
+        if !self.yt.ready() {
+            card(ui, p, |ui| {
+                ui.label(
+                    egui::RichText::new("yt-dlp.exe not found")
+                        .font(theme::bold(14.0))
+                        .color(p.warn),
+                );
+                theme::hint(
+                    ui,
+                    "Drop yt-dlp.exe next to IDM-RS.exe (or put it on PATH). GitHub: github.com/yt-dlp/yt-dlp/releases/latest",
+                    p,
+                );
+                theme::hint(
+                    ui,
+                    "ffmpeg must be reachable too: 1080p and above are delivered as separate video+audio streams that have to be muxed.",
+                    p,
+                );
+            });
+            ui.add_space(12.0);
+        }
+
+        card(ui, p, |ui| {
+            theme::section_title(ui, "YouTube link", p);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 136.0).max(180.0);
+                ui.allocate_ui(Vec2::new(w, 38.0), |ui| {
+                    text_input(
+                        ui,
+                        p,
+                        &mut self.yt.url,
+                        "https://www.youtube.com/watch?v=...",
+                        false,
+                    );
+                });
+                ui.add_space(10.0);
+                let label = if self.yt.probing { "Fetching…" } else { "Fetch info" };
+                if theme::primary_button(ui, label, 126.0, p).clicked() && !self.yt.probing {
+                    self.yt.start_probe();
+                }
+            });
+            ui.add_space(4.0);
+            theme::hint(
+                ui,
+                "No duration cap: multi-hour videos are fine. Quality is limited only by what the uploader provided.",
+                p,
+            );
+        });
+
+        if self.yt.probing {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(16.0));
+                ui.label(
+                    egui::RichText::new("Reading formats from YouTube…")
+                        .font(theme::regular(12.5))
+                        .color(p.muted),
+                );
+            });
+        }
+
+        if let Some(err) = self.yt.error.clone() {
+            ui.add_space(10.0);
+            card(ui, p, |ui| {
+                ui.label(
+                    egui::RichText::new(err)
+                        .font(theme::semibold(12.5))
+                        .color(p.danger),
+                );
+                theme::hint(
+                    ui,
+                    "Blocked networks need a proxy: set it in the YouTube settings below (e.g. http://127.0.0.1:10808).",
+                    p,
+                );
+            });
+        }
+
+        if let Some(info) = self.yt.info.clone() {
+            ui.add_space(12.0);
+            card(ui, p, |ui| {
+                ui.label(
+                    egui::RichText::new(&info.title)
+                        .font(theme::bold(15.5))
+                        .color(p.text),
+                );
+                ui.add_space(2.0);
+                let mut meta = Vec::new();
+                if !info.uploader.is_empty() {
+                    meta.push(info.uploader.clone());
+                }
+                if info.duration > 0.0 {
+                    meta.push(info.duration_text());
+                }
+                meta.push(format!("{} formats", info.heights.len()));
+                ui.label(
+                    egui::RichText::new(meta.join("   ·   "))
+                        .font(theme::regular(12.0))
+                        .color(p.muted),
+                );
+                if info.live {
+                    ui.label(
+                        egui::RichText::new("live stream — grab it after it ends, or use the last segment")
+                            .font(theme::regular(11.5))
+                            .color(p.warn),
+                    );
+                }
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| {
+                    let max = info.max_height();
+                    let mut opts: Vec<(&str, &str)> = vec![("best", "Best")];
+                    for (v, l) in [
+                        ("2160", "2160p"),
+                        ("1440", "1440p"),
+                        ("1080", "1080p"),
+                        ("720", "720p"),
+                        ("480", "480p"),
+                    ] {
+                        if max == 0 || v.parse::<u32>().unwrap_or(0) <= max {
+                            opts.push((v, l));
+                        }
+                    }
+                    for (v, l) in opts {
+                        let enabled = !self.yt.audio_only;
+                        if pill(ui, p, l, self.yt.quality == v, enabled).clicked() && enabled {
+                            self.yt.quality = v.to_string();
+                            self.settings.yt_quality = v.to_string();
+                            self.settings_dirty = true;
+                        }
+                    }
+                    ui.add_space(8.0);
+                    if pill(ui, p, "Audio only", self.yt.audio_only, true).clicked() {
+                        self.yt.audio_only = !self.yt.audio_only;
+                    }
+                    if pill(ui, p, "Subtitles", self.yt.subtitles, true).clicked() {
+                        self.yt.subtitles = !self.yt.subtitles;
+                    }
+                });
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if theme::primary_button(ui, "Download", 150.0, p).clicked() {
+                        if self.yt.start_download() {
+                            self.toast("YouTube job queued".to_string(), ToastKind::Ok);
+                        } else if let Some(e) = self.yt.error.clone() {
+                            self.toast(e, ToastKind::Err);
+                        }
+                    }
+                    ui.add_space(8.0);
+                    if theme::secondary_button(ui, "Clear finished", 140.0, p).clicked() {
+                        self.yt.clear_finished();
+                    }
+                });
+            });
+        }
+
+        let jobs: Vec<youtube::Job> = self
+            .yt
+            .jobs
+            .lock()
+            .map(|j| j.clone())
+            .unwrap_or_default();
+        if !jobs.is_empty() {
+            ui.add_space(16.0);
+            theme::section_title(ui, "YouTube queue", p);
+            ui.add_space(8.0);
+            for j in jobs.iter().rev() {
+                card(ui, p, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(&j.title)
+                                .font(theme::semibold(13.5))
+                                .color(p.text),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let st = j.status;
+                            let col = match st {
+                                JobStatus::Done => p.success,
+                                JobStatus::Error => p.danger,
+                                JobStatus::Canceled => p.muted,
+                                _ => p.accent,
+                            };
+                            ui.label(
+                                egui::RichText::new(st.label())
+                                    .font(theme::semibold(11.5))
+                                    .color(col),
+                            );
+                        });
+                    });
+                    let (rect, _) =
+                        ui.allocate_exact_size(Vec2::new(ui.available_width(), 8.0), Sense::hover());
+                    theme::progress_bar(
+                        ui.painter(),
+                        ui.ctx(),
+                        rect,
+                        j.percent / 100.0,
+                        p,
+                        self.time,
+                        j.status == JobStatus::Downloading,
+                    );
+                    ui.add_space(6.0);
+                    let mut bits: Vec<String> = vec![j.quality.clone()];
+                    if !j.speed.is_empty() {
+                        bits.push(format!("{} /s", j.speed));
+                    }
+                    if !j.eta.is_empty() && j.eta != "NA" {
+                        bits.push(format!("ETA {}", j.eta));
+                    }
+                    if !j.downloaded.is_empty() {
+                        if j.total.is_empty() {
+                            bits.push(j.downloaded.clone());
+                        } else {
+                            bits.push(format!("{} / {}", j.downloaded, j.total));
+                        }
+                    }
+                    if !j.size.is_empty() {
+                        bits.push(j.size.clone());
+                    }
+                    bits.push(format!("{:.0}%", j.percent));
+                    ui.label(
+                        egui::RichText::new(bits.join("   ·   "))
+                            .font(theme::regular(11.5))
+                            .color(p.muted),
+                    );
+                    if let Some(e) = &j.error {
+                        ui.label(
+                            egui::RichText::new(e)
+                                .font(theme::semibold(11.5))
+                                .color(p.danger),
+                        );
+                    }
+                    if !j.log.is_empty() && j.status == JobStatus::Error {
+                        theme::hint(ui, &j.log.join(" | "), p);
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if j.status.active()
+                            && theme::secondary_button(ui, "Cancel", 110.0, p).clicked()
+                        {
+                            self.yt.cancel(j.id);
+                        }
+                        if j.status == JobStatus::Done
+                            && !j.file.is_empty()
+                            && theme::secondary_button(ui, "Play / open", 130.0, p).clicked()
+                        {
+                            let _ = std::process::Command::new("explorer").arg(&j.file).spawn();
+                        }
+                        if j.status == JobStatus::Done
+                            && theme::secondary_button(ui, "Folder", 110.0, p).clicked()
+                        {
+                            let _ = std::process::Command::new("explorer")
+                                .arg(std::path::Path::new(&j.file).parent().unwrap_or(std::path::Path::new(".")))
+                                .spawn();
+                        }
+                    });
+                });
+            }
+        }
+
+        ui.add_space(18.0);
+        card(ui, p, |ui| {
+            theme::section_title(ui, "YouTube settings", p);
+            ui.add_space(8.0);
+            labeled_input(
+                ui,
+                p,
+                "Save folder",
+                &mut self.yt.dir,
+                "C:\\Users\\you\\Downloads\\YouTube",
+                false,
+            );
+            ui.add_space(8.0);
+            labeled_input(
+                ui,
+                p,
+                "Proxy (SOCKS/HTTP, optional)",
+                &mut self.yt.proxy,
+                "http://127.0.0.1:10808  or  socks5://127.0.0.1:1080",
+                false,
+            );
+            ui.add_space(8.0);
+            labeled_input(
+                ui,
+                p,
+                "Cookies from browser (for age/region-locked videos)",
+                &mut self.yt.cookies,
+                "chrome  |  firefox  |  edge   (empty = none)",
+                false,
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if theme::primary_button(ui, "Save", 120.0, p).clicked() {
+                    self.settings.yt_dir = self.yt.dir.clone();
+                    self.settings.yt_proxy = self.yt.proxy.clone();
+                    self.settings.yt_cookies = self.yt.cookies.clone();
+                    self.settings.yt_quality = self.yt.quality.clone();
+                    self.settings_dirty = true;
+                    self.toast("YouTube settings saved".to_string(), ToastKind::Ok);
+                }
+                ui.add_space(8.0);
+                if theme::secondary_button(ui, "Re-detect tools", 160.0, p).clicked() {
+                    let exe_dir = std::env::current_exe()
+                        .ok()
+                        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+                    self.yt.tools = youtube::Tools::detect(exe_dir.as_deref());
+                    self.toast("Tool detection re-run".to_string(), ToastKind::Info);
+                }
+            });
+        });
     }
 
     fn page_downloads(&mut self, ui: &mut Ui, p: &Palette) {
@@ -2682,6 +3071,13 @@ impl eframe::App for App {
         self.detect_completions();
         self.update_smooth(dt);
 
+        // Autostart mode: the registry Run key launches us with --minimized, so the
+        // window starts out minimized instead of stealing focus.
+        if self.start_minimized && !self.min_done {
+            self.min_done = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+
         if self.demo {
             for id in &self.demo_ids {
                 if let Some(d) = self.mgr.get(*id) {
@@ -2743,9 +3139,32 @@ pub fn run(args: Vec<String>) {
     let mut page: Option<String> = None;
     let mut adds: Vec<String> = Vec::new();
     let mut add_files: Vec<String> = Vec::new();
+    let mut start_minimized = false;
+    let mut yt_cmd: Option<(String, String)> = None;
+    let mut yt_dir = String::new();
+    let mut yt_quality = String::new();
+    let mut yt_proxy = String::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--yt-check" | "--yt-get" => {
+                let mode = if args[i] == "--yt-check" { "check" } else { "get" };
+                i += 1;
+                let u = args.get(i).cloned().unwrap_or_default();
+                yt_cmd = Some((mode.to_string(), u));
+            }
+            "--yt-dir" => {
+                i += 1;
+                yt_dir = args.get(i).cloned().unwrap_or_default();
+            }
+            "--yt-quality" => {
+                i += 1;
+                yt_quality = args.get(i).cloned().unwrap_or_default();
+            }
+            "--yt-proxy" => {
+                i += 1;
+                yt_proxy = args.get(i).cloned().unwrap_or_default();
+            }
             "--shot" => {
                 i += 1;
                 shot = args.get(i).map(PathBuf::from);
@@ -2755,6 +3174,7 @@ pub fn run(args: Vec<String>) {
                 smoke = args.get(i).and_then(|s| s.parse().ok());
             }
             "--demo" => demo = true,
+            "--minimized" | "--min" => start_minimized = true,
             "--dialog" => dialog = true,
             "--page" => {
                 i += 1;
@@ -2775,6 +3195,16 @@ pub fn run(args: Vec<String>) {
             _ => {}
         }
         i += 1;
+    }
+
+    if let Some((mode, url)) = yt_cmd {
+        std::process::exit(youtube::cli_run(
+            &mode,
+            &url,
+            &yt_dir,
+            &yt_quality,
+            &yt_proxy,
+        ));
     }
 
     let mut payloads: Vec<native::AddPayload> = Vec::new();
@@ -2837,7 +3267,16 @@ pub fn run(args: Vec<String>) {
         "IDM-RS",
         opts,
         Box::new(move |cc| {
-            Ok(Box::new(App::new(cc, mgr, shot, smoke, demo, page, dialog)))
+            Ok(Box::new(App::new(
+                cc,
+                mgr,
+                shot,
+                smoke,
+                demo,
+                page,
+                dialog,
+                start_minimized,
+            )))
         }),
     );
     if let Err(e) = res {
