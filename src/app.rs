@@ -767,7 +767,7 @@ impl App {
 
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.label(
-                        egui::RichText::new("v1.1.0  ·  Rust + egui")
+                        egui::RichText::new("v1.1.1  ·  Rust + egui")
                             .font(theme::regular(10.0))
                             .color(p.muted.gamma_multiply(0.8)),
                     );
@@ -899,7 +899,7 @@ impl App {
                         "Settings".to_string(),
                         "Engine, network lanes, appearance".to_string(),
                     ),
-                    Page::About => ("About".to_string(), "IDM-RS 1.1.0".to_string()),
+                    Page::About => ("About".to_string(), "IDM-RS 1.1.1".to_string()),
                 };
                 theme::page_title(ui.painter(), ui.ctx(), rect, &title, &sub, p);
 

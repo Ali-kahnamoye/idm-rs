@@ -2,7 +2,7 @@
 
 Updated: 2026-12-13 07:00 (local)
 
-## Status: v1.1.0 — YouTube tab added, shipped and verified
+## Status: v1.1.1 — YouTube tab added, shipped and verified
 
 - Binary: `G:\overal\idm-rs\dist\IDM-RS.exe` (8.56 MB, icon + version info embedded)
 - Source: `G:\overal\idm-rs\src\` (8 modules, ~5.6k lines; new `youtube.rs`)
