@@ -2,7 +2,28 @@
 
 Updated: 2026-12-13 07:00 (local)
 
-## Status: v1.1.1 — YouTube tab added, shipped and verified
+## Status: v1.1.2 — audio + filename fixes for YouTube downloads
+
+Two user-visible bugs fixed in both surfaces (IDM-RS tab and the گرنده web app):
+
+1. **"Downloaded file has no sound"** — yt-dlp writes `Title [id].f298.mp4` (video only) before
+   merging. Any picker that takes "newest file" or `glob()[0]` returns that fragment, so the user got
+   a silent video. Both apps now skip `.fNNN.` intermediates, prefer the merged `.mp4`, and
+   `ffprobe`-verify the audio track. If audio is still missing, `ensure_audio()` muxes the sibling
+   audio stream (or re-fetches `-f ba`) with `ffmpeg -c copy -map 0:v:0 -map 1:a:0`.
+2. **"File has no extension / some players refuse it"** — `.f298.mp4` is a double extension and a
+   URL-only download has none. `clean_name()` strips the format id, and the engine now appends an
+   extension derived from the response `Content-Type` (`util::ext_from_content_type`).
+
+Also: `Yt::base_args` now passes `--js-runtimes node` (without it YouTube returns no usable formats
+and the error surfaces as "Requested format is not available"), `--yt-cookies <browser>` was added to
+the CLI, and the queue card shows resolution + `audio ok / no audio`.
+
+Verified: `cargo test --bin IDM-RS` → 4/4 (intermediate detection, clean_name, content-type mapping);
+verification run in progress at the time of writing: real 720p download of `qE2WAmloW0E` through the
+IDM-RS engine (slow link, ~400 KB/s); ffprobe confirmation recorded in the session log when it lands.
+
+## Previous: v1.1.1 — YouTube tab added, shipped and verified
 
 - Binary: `G:\overal\idm-rs\dist\IDM-RS.exe` (8.56 MB, icon + version info embedded)
 - Source: `G:\overal\idm-rs\src\` (8 modules, ~5.6k lines; new `youtube.rs`)

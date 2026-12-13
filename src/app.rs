@@ -767,7 +767,7 @@ impl App {
 
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.label(
-                        egui::RichText::new("v1.1.1  ·  Rust + egui")
+                        egui::RichText::new("v1.1.2  ·  Rust + egui")
                             .font(theme::regular(10.0))
                             .color(p.muted.gamma_multiply(0.8)),
                     );
@@ -899,7 +899,7 @@ impl App {
                         "Settings".to_string(),
                         "Engine, network lanes, appearance".to_string(),
                     ),
-                    Page::About => ("About".to_string(), "IDM-RS 1.1.1".to_string()),
+                    Page::About => ("About".to_string(), "IDM-RS 1.1.2".to_string()),
                 };
                 theme::page_title(ui.painter(), ui.ctx(), rect, &title, &sub, p);
 
@@ -1254,6 +1254,12 @@ impl App {
                     );
                     ui.add_space(6.0);
                     let mut bits: Vec<String> = vec![j.quality.clone()];
+                    if j.height > 0 {
+                        bits.push(format!("{}p", j.height));
+                    }
+                    if j.status == JobStatus::Done {
+                        bits.push(if j.has_audio { "audio ok".into() } else { "no audio".into() });
+                    }
                     if !j.speed.is_empty() {
                         bits.push(format!("{} /s", j.speed));
                     }
@@ -3144,6 +3150,7 @@ pub fn run(args: Vec<String>) {
     let mut yt_dir = String::new();
     let mut yt_quality = String::new();
     let mut yt_proxy = String::new();
+    let mut yt_cookies = String::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -3164,6 +3171,10 @@ pub fn run(args: Vec<String>) {
             "--yt-proxy" => {
                 i += 1;
                 yt_proxy = args.get(i).cloned().unwrap_or_default();
+            }
+            "--yt-cookies" => {
+                i += 1;
+                yt_cookies = args.get(i).cloned().unwrap_or_default();
             }
             "--shot" => {
                 i += 1;
@@ -3204,6 +3215,7 @@ pub fn run(args: Vec<String>) {
             &yt_dir,
             &yt_quality,
             &yt_proxy,
+            &yt_cookies,
         ));
     }
 

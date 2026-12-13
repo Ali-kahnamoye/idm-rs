@@ -993,6 +993,14 @@ impl Manager {
             if !info.content_type.is_empty() {
                 meta.content_type = info.content_type.clone();
             }
+            // A URL (e.g. a googlevideo stream) often carries no extension, and Windows then
+            // cannot pick a player for the file. Give it the one the server just told us.
+            if let Some(ext) = util::ext_from_content_type(&info.content_type) {
+                let name = dl.file_name();
+                if !util::has_media_ext(&name) {
+                    dl.set_file_name(&format!("{name}{ext}"));
+                }
+            }
             if !info.etag.is_empty() {
                 meta.etag = info.etag.clone();
             }

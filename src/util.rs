@@ -300,3 +300,64 @@ pub fn category_icon(name: &str) -> Category {
         _ => Category::Other,
     }
 }
+
+
+/// Does the name already end in something that looks like a file extension?
+pub fn has_media_ext(name: &str) -> bool {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => {
+            (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        }
+        _ => false,
+    }
+}
+
+/// Map a response Content-Type to a file extension, so URLs without a suffix
+/// (googlevideo streams, `/download?id=123`) still produce playable files.
+pub fn ext_from_content_type(ct: &str) -> Option<&'static str> {
+    let base = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let ext = match base.as_str() {
+        "video/mp4" => ".mp4",
+        "video/webm" => ".webm",
+        "video/x-matroska" => ".mkv",
+        "video/quicktime" => ".mov",
+        "video/mp2t" => ".ts",
+        "audio/mp4" | "audio/x-m4a" => ".m4a",
+        "audio/mpeg" | "audio/mp3" => ".mp3",
+        "audio/webm" | "audio/ogg" | "application/ogg" => ".webm",
+        "audio/aac" => ".aac",
+        "audio/flac" => ".flac",
+        "audio/wav" | "audio/x-wav" => ".wav",
+        "application/pdf" => ".pdf",
+        "application/zip" => ".zip",
+        "application/x-7z-compressed" => ".7z",
+        "application/x-rar-compressed" | "application/vnd.rar" => ".rar",
+        "application/x-iso9660-image" => ".iso",
+        "image/jpeg" => ".jpg",
+        "image/png" => ".png",
+        "image/gif" => ".gif",
+        "image/webp" => ".webp",
+        _ => return None,
+    };
+    Some(ext)
+}
+
+#[cfg(test)]
+mod content_type_tests {
+    use super::*;
+
+    #[test]
+    fn extension_from_content_type() {
+        assert_eq!(ext_from_content_type("video/mp4"), Some(".mp4"));
+        assert_eq!(ext_from_content_type("audio/mp4; codecs=\"mp4a.40.2\""), Some(".m4a"));
+        assert_eq!(ext_from_content_type("text/html"), None);
+    }
+
+    #[test]
+    fn existing_extensions_are_kept() {
+        assert!(has_media_ext("movie.mp4"));
+        assert!(has_media_ext("clip.f298.mp4"));
+        assert!(!has_media_ext("videoplayback"));
+        assert!(!has_media_ext("name."));
+    }
+}

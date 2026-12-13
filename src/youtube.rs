@@ -74,6 +74,8 @@ pub struct Job {
     pub total: String,
     pub file: String,
     pub size: String,
+    pub height: u32,
+    pub has_audio: bool,
     pub error: Option<String>,
     pub log: Vec<String>,
     pub canceled: Arc<AtomicBool>,
@@ -110,6 +112,13 @@ impl Info {
 pub struct Tools {
     pub ytdlp: Option<PathBuf>,
     pub ffmpeg_dir: Option<PathBuf>,
+}
+
+/// yt-dlp needs a JavaScript runtime for YouTube's nsig/challenge code; without one the
+/// player response comes back with no usable formats ("Requested format is not available").
+fn node_available() -> bool {
+    static NODE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NODE.get_or_init(|| works(Path::new("node.exe"), "--version") || works(Path::new("node"), "--version"))
 }
 
 fn works(exe: &Path, arg: &str) -> bool {
@@ -243,6 +252,10 @@ impl Yt {
             "--concurrent-fragments".into(),
             "4".into(),
         ];
+        if node_available() {
+            a.push("--js-runtimes".into());
+            a.push("node".into());
+        }
         if let Some(dir) = &self.tools.ffmpeg_dir {
             a.push("--ffmpeg-location".into());
             a.push(dir.display().to_string());
@@ -392,17 +405,21 @@ impl Yt {
             total: String::new(),
             file: String::new(),
             size: String::new(),
+            height: 0,
+            has_audio: false,
             error: None,
             log: Vec::new(),
             canceled: Arc::new(AtomicBool::new(false)),
             started: SystemTime::now(),
         };
+        let job_started = job.started;
         if let Ok(mut jobs) = self.jobs.lock() {
             jobs.push(job);
         }
         let jobs = Arc::clone(&self.jobs);
         let vid = info.id.clone();
-        std::thread::spawn(move || run_download(exe, args, id, jobs, vid, dir));
+        let started = job_started;
+        std::thread::spawn(move || run_download(exe, args, id, jobs, vid, dir, started));
         self.note = Some("Added to the YouTube queue".into());
         true
     }
@@ -522,14 +539,166 @@ fn parse_progress(line: &str) -> Option<(f32, String, String, String, String)> {
     Some((pct, f[1].trim().to_string(), f[2].trim().to_string(), num(f[3]), num(f[4])))
 }
 
-fn find_output(dir: &str, vid: &str) -> Option<PathBuf> {
-    let tag = format!("[{vid}]");
-    let rd = std::fs::read_dir(dir).ok()?;
+/// yt-dlp writes `Title [id].f298.mp4` while merging — such names confuse players
+/// (double extension) and must never be reported as the result.
+fn is_intermediate(name: &str) -> bool {
+    let b = name.as_bytes();
+    let mut i = 0;
+    while i + 3 < b.len() {
+        if b[i] == b'.' && (b[i + 1] == b'f' || b[i + 1] == b'F') && b[i + 2].is_ascii_digit() {
+            let mut j = i + 2;
+            while j < b.len() && b[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j < b.len() && b[j] == b'.' {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+fn strip_intermediate(name: &str) -> String {
+    // "Title [id].f298.mp4" -> "Title [id].mp4"
+    let mut out = String::new();
+    let chars: Vec<char> = name.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '.' && i + 2 < chars.len() && chars[i + 1] == 'f' && chars[i + 2].is_ascii_digit() {
+            let mut j = i + 2;
+            while j < chars.len() && chars[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j < chars.len() && chars[j] == '.' {
+                i = j;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// (has_video, has_audio, height) via ffprobe; (false,false,0) when it cannot be read.
+fn probe_media(ffdir: &Path, file: &Path) -> (bool, bool, u32) {
+    let exe = ffdir.join("ffprobe.exe");
+    let out = match command(&exe)
+        .args(["-v", "error", "-print_format", "json", "-show_streams"])
+        .arg(file)
+        .output()
+    {
+        Ok(o) => o,
+        Err(_) => return (false, false, 0),
+    };
+    let v: Value = match serde_json::from_slice(&out.stdout) {
+        Ok(v) => v,
+        Err(_) => return (false, false, 0),
+    };
+    let mut has_v = false;
+    let mut has_a = false;
+    let mut height = 0u32;
+    if let Some(list) = v["streams"].as_array() {
+        for s in list {
+            match s["codec_type"].as_str() {
+                Some("video") if !has_v => {
+                    has_v = true;
+                    height = s["height"].as_u64().unwrap_or(0) as u32;
+                }
+                Some("audio") => has_a = true,
+                _ => {}
+            }
+        }
+    }
+    (has_v, has_a, height)
+}
+
+fn mux_tracks(ffdir: &Path, video: &Path, audio: &Path, out: &Path) -> bool {
+    let exe = ffdir.join("ffmpeg.exe");
+    command(&exe)
+        .args(["-y", "-loglevel", "error"])
+        .arg("-i")
+        .arg(video)
+        .arg("-i")
+        .arg(audio)
+        .args(["-c", "copy", "-map", "0:v:0", "-map", "1:a:0", "-movflags", "+faststart"])
+        .arg(out)
+        .status()
+        .map(|s| s.success() && out.exists())
+        .unwrap_or(false)
+}
+
+fn audio_sibling(dir: &str, vid: &str, video: &Path, ffdir: &Path) -> Option<PathBuf> {
     let mut best: Option<(SystemTime, PathBuf)> = None;
+    let rd = std::fs::read_dir(dir).ok()?;
     for e in rd.flatten() {
         let p = e.path();
+        if !p.is_file() || p == video {
+            continue;
+        }
         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        if !name.contains(&tag) {
+        if !vid.is_empty() && !name.contains(&format!("[{vid}]")) && !name.starts_with("audio-track") {
+            continue;
+        }
+        let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+        if !matches!(ext.as_str(), "m4a" | "webm" | "opus" | "mp3" | "aac" | "mp4") {
+            continue;
+        }
+        let (has_v, has_a, _) = probe_media(ffdir, &p);
+        if !has_a || has_v {
+            continue;
+        }
+        let m = e.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+        if best.as_ref().map(|(bm, _)| m > *bm).unwrap_or(true) {
+            best = Some((m, p));
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Give the file a clean single extension (players refuse `name.f298.mp4` or no suffix).
+fn clean_name(path: PathBuf) -> PathBuf {
+    let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) else {
+        return path;
+    };
+    let mut new_name = if is_intermediate(&name) { strip_intermediate(&name) } else { name.clone() };
+    let has_media_ext = matches!(
+        path.extension().map(|x| x.to_string_lossy().to_lowercase()).as_deref(),
+        Some("mp4") | Some("mkv") | Some("webm") | Some("m4a") | Some("mp3") | Some("opus")
+    );
+    if !has_media_ext {
+        new_name.push_str(".mp4");
+    }
+    if new_name == name {
+        return path;
+    }
+    let target = path.with_file_name(new_name);
+    if target.exists() {
+        return path;
+    }
+    if std::fs::rename(&path, &target).is_ok() {
+        target
+    } else {
+        path
+    }
+}
+
+fn find_output(dir: &str, vid: &str, since: Option<SystemTime>) -> Option<PathBuf> {
+    let tag = format!("[{vid}]");
+    let rd = std::fs::read_dir(dir).ok()?;
+    let mut merged: Option<(SystemTime, PathBuf)> = None;
+    let mut partial: Option<(SystemTime, PathBuf)> = None;
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if !vid.is_empty() && !name.contains(&tag) {
+            continue;
+        }
+        if name.ends_with(".part") || name.ends_with(".idmrs") || name.ends_with(".ytdl") {
             continue;
         }
         let ext = p
@@ -543,14 +712,28 @@ fn find_output(dir: &str, vid: &str) -> Option<PathBuf> {
             .metadata()
             .and_then(|m| m.modified())
             .unwrap_or(SystemTime::UNIX_EPOCH);
-        if best.as_ref().map(|(bm, _)| m > *bm).unwrap_or(true) {
-            best = Some((m, p));
+        if let Some(s) = since {
+            if m + std::time::Duration::from_secs(5) < s {
+                continue;
+            }
+        }
+        let slot = if is_intermediate(&name) { &mut partial } else { &mut merged };
+        if slot.as_ref().map(|(bm, _)| m > *bm).unwrap_or(true) {
+            *slot = Some((m, p));
         }
     }
-    best.map(|(_, p)| p)
+    merged.or(partial).map(|(_, p)| p)
 }
 
-fn run_download(exe: PathBuf, args: Vec<String>, id: u64, jobs: Arc<Mutex<Vec<Job>>>, vid: String, dir: String) {
+fn run_download(
+    exe: PathBuf,
+    args: Vec<String>,
+    id: u64,
+    jobs: Arc<Mutex<Vec<Job>>>,
+    vid: String,
+    dir: String,
+    started: SystemTime,
+) {
     let mut child = match command(&exe)
         .args(&args)
         .stdout(Stdio::piped())
@@ -652,7 +835,29 @@ fn run_download(exe: PathBuf, args: Vec<String>, id: u64, jobs: Arc<Mutex<Vec<Jo
         });
         return;
     }
-    let file = find_output(&dir, &vid).map(|p| p.display().to_string()).unwrap_or_default();
+    let ffdir = forwarded_arg(&args, "--ffmpeg-location").map(PathBuf::from);
+    let mut path = find_output(&dir, &vid, Some(started));
+    if let Some(p) = path.take() {
+        let mut p = clean_name(p);
+        if let Some(ff) = &ffdir {
+            if !probe_media(ff, &p).1 {
+                update(&jobs, id, |j| {
+                    j.status = JobStatus::Processing;
+                    push_log(j, "adding audio track");
+                });
+                p = ensure_audio(&exe, &args, ff, &dir, &vid, p);
+            }
+        }
+        path = Some(p);
+    }
+    let (height, has_audio) = match (&ffdir, &path) {
+        (Some(ff), Some(p)) => {
+            let (_, a, h) = probe_media(ff, p);
+            (h, a)
+        }
+        _ => (0, false),
+    };
+    let file = path.map(|p| p.display().to_string()).unwrap_or_default();
     let size = std::fs::metadata(&file)
         .map(|m| human(m.len() as f64))
         .unwrap_or_default();
@@ -661,9 +866,77 @@ fn run_download(exe: PathBuf, args: Vec<String>, id: u64, jobs: Arc<Mutex<Vec<Jo
         j.percent = 100.0;
         j.file = file;
         j.size = size;
+        j.height = height;
+        j.has_audio = has_audio;
         j.speed.clear();
         j.eta.clear();
     });
+}
+
+fn find_audio_track(dir: &str, ffdir: &Path) -> Option<PathBuf> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    for e in rd.flatten() {
+        let p = e.path();
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if !name.starts_with("audio-track") {
+            continue;
+        }
+        if probe_media(ffdir, &p).1 {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn forwarded_arg(args: &[String], flag: &str) -> Option<String> {
+    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+}
+
+/// If the finished file has no audio track (separate DASH streams), mux the audio in.
+fn ensure_audio(exe: &Path, args: &[String], ffdir: &Path, dir: &str, vid: &str, file: PathBuf) -> PathBuf {
+    let (has_v, has_a, _) = probe_media(ffdir, &file);
+    if has_a || !has_v {
+        return file;
+    }
+    let mut audio = audio_sibling(dir, vid, &file, ffdir);
+    if audio.is_none() {
+        let mut a: Vec<String> = vec!["--no-playlist".into(), "--no-warnings".into()];
+        for flag in ["--proxy", "--cookies-from-browser", "--js-runtimes"] {
+            if let Some(v) = forwarded_arg(args, flag) {
+                a.push(flag.into());
+                a.push(v);
+            }
+        }
+        a.extend([
+            "-f".into(),
+            "ba[ext=m4a]/ba/b".into(),
+            "-P".into(),
+            dir.into(),
+            "-o".into(),
+            "audio-track.%(ext)s".into(),
+            "--no-mtime".into(),
+        ]);
+        if let Some(url) = args.last() {
+            a.push(url.clone());
+        }
+        let _ = command(exe).args(&a).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        audio = audio_sibling(dir, vid, &file, ffdir).or_else(|| find_audio_track(dir, ffdir));
+    }
+    let Some(audio) = audio else {
+        return file;
+    };
+    let stem = file
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "out".into());
+    let out = file.with_file_name(format!("{stem}.muxed.mp4"));
+    if mux_tracks(ffdir, &file, &audio, &out) {
+        if std::fs::rename(&out, &file).is_ok() {
+            return file;
+        }
+        return out;
+    }
+    file
 }
 
 fn push_log(j: &mut Job, line: &str) {
@@ -684,7 +957,7 @@ fn update<F: FnOnce(&mut Job)>(jobs: &Arc<Mutex<Vec<Job>>>, id: u64, f: F) {
 /// Headless entry point used for verification and for scripting:
 /// `IDM-RS.exe --yt-check <url>` / `--yt-get <url> [--yt-dir DIR] [--yt-quality 1080] [--yt-proxy URL]`
 /// Debug builds keep the console, so progress lands on stdout.
-pub fn cli_run(cmd: &str, url: &str, dir: &str, quality: &str, proxy: &str) -> i32 {
+pub fn cli_run(cmd: &str, url: &str, dir: &str, quality: &str, proxy: &str, cookies: &str) -> i32 {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()));
@@ -695,6 +968,7 @@ pub fn cli_run(cmd: &str, url: &str, dir: &str, quality: &str, proxy: &str) -> i
         return 2;
     }
     let mut y = Yt::new(tools, dir.to_string(), proxy.to_string());
+    y.cookies = cookies.to_string();
     y.url = url.to_string();
     if !quality.is_empty() {
         y.quality = quality.to_string();
@@ -759,5 +1033,37 @@ pub fn cli_run(cmd: &str, url: &str, dir: &str, quality: &str, proxy: &str) -> i
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_format_id_names() {
+        assert!(is_intermediate("STG vs Inks [qE2].f298.mp4"));
+        assert!(is_intermediate("x.f140.m4a"));
+        assert!(!is_intermediate("STG vs Inks [qE2].mp4"));
+        assert!(!is_intermediate("lecture final.mp4"));
+        assert_eq!(strip_intermediate("STG vs Inks [qE2].f298.mp4"), "STG vs Inks [qE2].mp4");
+        assert_eq!(strip_intermediate("plain.mp4"), "plain.mp4");
+    }
+
+    #[test]
+    fn clean_name_strips_format_and_adds_extension() {
+        let dir = std::env::temp_dir().join("idmrs-clean-name-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let a = dir.join("Clip [Q1].f298.mp4");
+        std::fs::write(&a, b"x").unwrap();
+        let fixed = clean_name(a.clone());
+        assert_eq!(fixed.file_name().unwrap().to_string_lossy(), "Clip [Q1].mp4");
+        assert!(fixed.exists());
+
+        let b = dir.join("no-extension-file");
+        std::fs::write(&b, b"x").unwrap();
+        let fixed_b = clean_name(b);
+        assert_eq!(fixed_b.file_name().unwrap().to_string_lossy(), "no-extension-file.mp4");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
