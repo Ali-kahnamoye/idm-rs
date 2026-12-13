@@ -20,8 +20,9 @@ and the error surfaces as "Requested format is not available"), `--yt-cookies <b
 the CLI, and the queue card shows resolution + `audio ok / no audio`.
 
 Verified: `cargo test --bin IDM-RS` → 4/4 (intermediate detection, clean_name, content-type mapping);
-verification run in progress at the time of writing: real 720p download of `qE2WAmloW0E` through the
-IDM-RS engine (slow link, ~400 KB/s); ffprobe confirmation recorded in the session log when it lands.
+Verified end-to-end on the reported video: `--yt-get qE2WAmloW0E --yt-quality 720 --yt-cookies firefox`
+produced `STG vs Inks [qE2WAmloW0E].mp4` (1.227 GB) with streams `h264 1280x720` + `aac`; the
+`.f298.mp4` fragment and the `.m4a.part` were merged away, leaving one clean file.
 
 ## Previous: v1.1.1 — YouTube tab added, shipped and verified
 
