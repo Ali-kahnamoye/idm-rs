@@ -58,6 +58,27 @@ struct Smooth {
     speed: f32,
 }
 
+struct DropItem {
+    url: String,
+    checked: bool,
+}
+
+struct DropState {
+    open: bool,
+    items: Vec<DropItem>,
+    hover: bool,
+}
+
+impl DropState {
+    fn new() -> Self {
+        DropState {
+            open: false,
+            items: Vec::new(),
+            hover: false,
+        }
+    }
+}
+
 pub struct App {
     mgr: Arc<Manager>,
     page: Page,
@@ -90,6 +111,11 @@ pub struct App {
     demo_ids: Vec<u64>,
     start_minimized: bool,
     min_done: bool,
+    yt_focus: bool,
+    drop: DropState,
+    ext_drop_tx: Option<std::sync::mpsc::Sender<crate::drop_target::DropMsg>>,
+    ext_drop_rx: std::sync::mpsc::Receiver<crate::drop_target::DropMsg>,
+    ext_installed: bool,
 }
 
 fn cat_color(cat: util::Category, p: &Palette) -> Color32 {
@@ -178,15 +204,72 @@ fn text_input(ui: &mut Ui, p: &Palette, value: &mut String, hint: &str, multilin
             top: 8.0,
             bottom: 8.0,
         });
-    frame.show(ui, |ui| {
+    let out = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         let te = if multiline {
             TextEdit::multiline(value).desired_rows(3).frame(false)
         } else {
             TextEdit::singleline(value).frame(false)
         };
-        ui.add(te.hint_text(hint).desired_width(f32::INFINITY));
+        ui.add(te.hint_text(hint).desired_width(f32::INFINITY))
     });
+    if out.inner.has_focus() {
+        ui.painter().rect_stroke(
+            out.response.rect,
+            Rounding::same(9.0),
+            Stroke::new(1.5, p.accent.gamma_multiply(0.9)),
+        );
+        ui.painter().rect_stroke(
+            out.response.rect.expand(2.5),
+            Rounding::same(11.0),
+            Stroke::new(2.5, p.accent.gamma_multiply(0.18)),
+        );
+    }
+}
+
+/// Fixed-width single-line input used in horizontal rows (YouTube link bar).
+/// Unlike `text_input`, this never relies on the parent's available width, so the
+/// clickable rect matches the painted frame exactly.
+fn text_input_w(
+    ui: &mut Ui,
+    p: &Palette,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+) -> Response {
+    let inner_w = (width - 20.0).max(40.0);
+    let out = Frame::none()
+        .fill(p.input)
+        .rounding(Rounding::same(9.0))
+        .stroke(Stroke::new(1.0, p.border))
+        .inner_margin(Margin {
+            left: 10.0,
+            right: 10.0,
+            top: 8.0,
+            bottom: 8.0,
+        })
+        .show(ui, |ui| {
+            ui.set_width(inner_w);
+            ui.add_sized(
+                [inner_w, 20.0],
+                TextEdit::singleline(value)
+                    .frame(false)
+                    .hint_text(hint),
+            )
+        });
+    if out.inner.has_focus() {
+        ui.painter().rect_stroke(
+            out.response.rect,
+            Rounding::same(9.0),
+            Stroke::new(1.5, p.accent.gamma_multiply(0.9)),
+        );
+        ui.painter().rect_stroke(
+            out.response.rect.expand(2.5),
+            Rounding::same(11.0),
+            Stroke::new(2.5, p.accent.gamma_multiply(0.18)),
+        );
+    }
+    out.inner
 }
 
 fn labeled_input(ui: &mut Ui, p: &Palette, label: &str, value: &mut String, hint: &str, multiline: bool) {
@@ -243,6 +326,11 @@ impl App {
         page: Option<String>,
         dialog: bool,
         start_minimized: bool,
+        drops: Vec<String>,
+        drop_ch: (
+            std::sync::mpsc::Sender<crate::drop_target::DropMsg>,
+            std::sync::mpsc::Receiver<crate::drop_target::DropMsg>,
+        ),
     ) -> App {
         theme::install_fonts(&cc.egui_ctx);
         let settings = mgr.settings.lock().unwrap().clone();
@@ -317,7 +405,23 @@ impl App {
             demo_ids: Vec::new(),
             start_minimized,
             min_done: false,
+            yt_focus: false,
+            drop: DropState::new(),
+            ext_drop_tx: Some(drop_ch.0),
+            ext_drop_rx: drop_ch.1,
+            ext_installed: false,
         };
+        if !drops.is_empty() {
+            let mut urls: Vec<String> = Vec::new();
+            for d in &drops {
+                if util::is_http_url(d) {
+                    urls.push(d.clone());
+                } else {
+                    Self::collect_urls_from_path(std::path::Path::new(d), &mut urls);
+                }
+            }
+            app.push_dropped_urls(urls);
+        }
         if demo {
             app.demo_ids = app.seed_demo();
         }
@@ -587,6 +691,345 @@ impl App {
         self.page = Page::Downloads;
     }
 
+    // --------------------------------------------------------- drag and drop
+
+    fn collect_urls_from_path(path: &std::path::Path, out: &mut Vec<String>) {
+        let Ok(meta) = std::fs::metadata(path) else {
+            return;
+        };
+        if !meta.is_file() || meta.len() > 8 * 1024 * 1024 {
+            return;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        if let Some(text) = util::decode_text(&bytes) {
+            let found = util::extract_urls(&text);
+            if !found.is_empty() {
+                out.extend(found);
+                return;
+            }
+        }
+        // Older .url shortcuts can be UTF-16LE; try a lossy pass as a fallback.
+        let units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let lossy = String::from_utf16_lossy(&units);
+        out.extend(util::extract_urls(&lossy));
+    }
+
+    fn ingest_dropped_files(&mut self, files: &[egui::DroppedFile]) {
+        let mut urls: Vec<String> = Vec::new();
+        for f in files {
+            if let Some(path) = &f.path {
+                Self::collect_urls_from_path(path, &mut urls);
+            }
+            if let Some(bytes) = &f.bytes {
+                if let Some(text) = util::decode_text(bytes) {
+                    urls.extend(util::extract_urls(&text));
+                }
+            }
+            if f.path.is_none() && util::is_http_url(&f.name) {
+                urls.push(f.name.clone());
+            }
+        }
+        self.push_dropped_urls(urls);
+    }
+
+    fn push_dropped_urls(&mut self, urls: Vec<String>) {
+        let mut added = 0usize;
+        for u in urls {
+            let u = u
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'')
+                .to_string();
+            if !util::is_http_url(&u) || u.len() > 2048 {
+                continue;
+            }
+            if self.drop.items.iter().any(|i| i.url == u) {
+                continue;
+            }
+            self.drop.items.push(DropItem { url: u, checked: true });
+            added += 1;
+        }
+        if added > 0 {
+            self.drop.open = true;
+        } else if self.drop.items.is_empty() {
+            self.toast(
+                "No http(s) links found in the dropped item(s)".to_string(),
+                ToastKind::Warn,
+            );
+        }
+    }
+
+    fn poll_dropped(&mut self, ctx: &Context) {
+        if !self.ext_installed {
+            let (hovered, dropped) = ctx.input(|i| {
+                (
+                    !i.raw.hovered_files.is_empty(),
+                    i.raw.dropped_files.clone(),
+                )
+            });
+            self.drop.hover = hovered;
+            if !dropped.is_empty() {
+                self.ingest_dropped_files(&dropped);
+            }
+        }
+        while let Ok(msg) = self.ext_drop_rx.try_recv() {
+            match msg {
+                crate::drop_target::DropMsg::Hover(h) => {
+                    self.drop.hover = h;
+                }
+                crate::drop_target::DropMsg::Drop { paths, urls } => {
+                    let mut all = urls;
+                    for p in paths {
+                        Self::collect_urls_from_path(std::path::Path::new(&p), &mut all);
+                    }
+                    self.push_dropped_urls(all);
+                }
+            }
+        }
+    }
+
+    fn enqueue_urls(&mut self, urls: Vec<String>) -> usize {
+        let dir = self.settings.download_dir.clone();
+        let conns = self.settings.default_conns;
+        let mut n = 0usize;
+        for u in urls {
+            let mut req = AddReq {
+                url: u,
+                dir: Some(dir.clone()),
+                file: None,
+                conns: Some(conns),
+                meta: Meta::default(),
+                start: true,
+            };
+            let added = self.mgr.add(req.clone());
+            if added.is_empty() {
+                req.start = true;
+                let _ = self.mgr.add(req);
+            } else {
+                n += added.len();
+            }
+        }
+        n
+    }
+
+    fn ui_drop_overlay(&mut self, ctx: &Context, p: &Palette) {
+        if !self.drop.hover {
+            return;
+        }
+        let screen = ctx.screen_rect();
+        let layer = egui::LayerId::new(egui::Order::Foreground, Id::new("drop_overlay"));
+        let painter = ctx.layer_painter(layer);
+        painter.rect_filled(
+            screen,
+            0.0,
+            Color32::from_rgba_unmultiplied(6, 10, 18, 180),
+        );
+        let pulse = 0.5 + 0.5 * (self.time * 4.0).sin();
+        painter.rect_stroke(
+            screen.shrink(12.0),
+            Rounding::same(18.0),
+            Stroke::new(2.0 + pulse * 1.5, p.accent),
+        );
+        let c = screen.center();
+        theme::paint_icon(
+            &painter,
+            c - Vec2::new(0.0, 42.0),
+            46.0,
+            p.accent,
+            Icon::Download,
+        );
+        painter.text(
+            c + Vec2::new(0.0, 16.0),
+            Align2::CENTER_CENTER,
+            "Drop links here",
+            theme::bold(24.0),
+            Color32::WHITE,
+        );
+        painter.text(
+            c + Vec2::new(0.0, 50.0),
+            Align2::CENTER_CENTER,
+            "You can then tick which links to download",
+            theme::regular(13.5),
+            Color32::from_gray(205),
+        );
+    }
+
+    fn ui_drop_dialog(&mut self, ctx: &Context, p: &Palette) {
+        if !self.drop.open {
+            return;
+        }
+        let t = ctx.animate_bool_with_time(Id::new("dropmodal"), self.drop.open, 0.15);
+        let screen = ctx.screen_rect();
+        egui::Area::new(Id::new("dropbackdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    0.0,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, (140.0 * t) as u8),
+                );
+                if resp.clicked() {
+                    self.drop.open = false;
+                    self.drop.items.clear();
+                }
+            });
+
+        let w = 720.0;
+        let count = self.drop.items.len();
+        let checked_n = self.drop.items.iter().filter(|i| i.checked).count();
+        let pos = Pos2::new(
+            screen.center().x - w / 2.0,
+            screen.center().y - 260.0 + (1.0 - t) * 18.0,
+        );
+        let mut confirm = false;
+        let mut cancel = false;
+        egui::Window::new("drop_dialog")
+            .title_bar(false)
+            .resizable(false)
+            .collapsible(false)
+            .fixed_pos(pos)
+            .min_width(w)
+            .max_width(w)
+            .frame(
+                Frame::none()
+                    .fill(p.card)
+                    .rounding(Rounding::same(16.0))
+                    .stroke(Stroke::new(1.0, p.border))
+                    .inner_margin(Margin {
+                        left: 22.0,
+                        right: 22.0,
+                        top: 18.0,
+                        bottom: 18.0,
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(w - 44.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Dropped links")
+                            .font(theme::bold(18.0))
+                            .color(p.text),
+                    );
+                    ui.add_space(8.0);
+                    pill(
+                        ui,
+                        p,
+                        &format!("{} link{}", count, if count == 1 { "" } else { "s" }),
+                        true,
+                        true,
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), Sense::hover());
+                        if theme::icon_button(ui, r, Icon::Close, true, "Close").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+                theme::hint(
+                    ui,
+                    "Pick the links you want. Checked items are added to the download queue.",
+                    p,
+                );
+                ui.add_space(10.0);
+
+                let all = count > 0 && checked_n == count;
+                let mut all_mut = all;
+                ui.horizontal(|ui| {
+                    if ui.add(egui::Checkbox::new(&mut all_mut, "")).changed() {
+                        for it in &mut self.drop.items {
+                            it.checked = all_mut;
+                        }
+                    }
+                    ui.label(
+                        egui::RichText::new(format!("Select all ({})", count))
+                            .font(theme::semibold(12.5))
+                            .color(p.text),
+                    );
+                });
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for it in &mut self.drop.items {
+                            let host = util::host_of(&it.url);
+                            Frame::none()
+                                .fill(p.input)
+                                .rounding(Rounding::same(8.0))
+                                .inner_margin(Margin {
+                                    left: 8.0,
+                                    right: 8.0,
+                                    top: 6.0,
+                                    bottom: 6.0,
+                                })
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::Checkbox::new(&mut it.checked, ""));
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(host)
+                                                    .font(theme::semibold(11.0))
+                                                    .color(p.accent),
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    egui::RichText::new(&it.url)
+                                                        .font(theme::regular(11.5))
+                                                        .color(p.muted),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
+                                    });
+                                });
+                            ui.add_space(4.0);
+                        }
+                    });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let label = format!("Download selected ({})", checked_n);
+                    if theme::primary_button(ui, &label, 190.0, p).clicked() && checked_n > 0 {
+                        confirm = true;
+                    }
+                    ui.add_space(8.0);
+                    if theme::secondary_button(ui, "Cancel", 90.0, p).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if confirm {
+            let urls: Vec<String> = self
+                .drop
+                .items
+                .iter()
+                .filter(|i| i.checked)
+                .map(|i| i.url.clone())
+                .collect();
+            let n = self.enqueue_urls(urls);
+            self.drop.open = false;
+            self.drop.items.clear();
+            self.toast(
+                format!("Added {} download{}", n, if n == 1 { "" } else { "s" }),
+                ToastKind::Ok,
+            );
+            self.page = Page::Downloads;
+        }
+        if cancel {
+            self.drop.open = false;
+            self.drop.items.clear();
+        }
+    }
+
     fn handle_shot(&mut self, ctx: &Context) {
         if let Some((path, sent)) = &mut self.shot {
             if self.shot_start.elapsed() > Duration::from_millis(1400) && !*sent {
@@ -767,7 +1210,7 @@ impl App {
 
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.label(
-                        egui::RichText::new("v1.1.2  ·  Rust + egui")
+                        egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION"), "  ·  Rust + egui"))
                             .font(theme::regular(10.0))
                             .color(p.muted.gamma_multiply(0.8)),
                     );
@@ -899,7 +1342,10 @@ impl App {
                         "Settings".to_string(),
                         "Engine, network lanes, appearance".to_string(),
                     ),
-                    Page::About => ("About".to_string(), "IDM-RS 1.1.2".to_string()),
+                    Page::About => (
+                        "About".to_string(),
+                        format!("IDM-RS {}", env!("CARGO_PKG_VERSION")),
+                    ),
                 };
                 theme::page_title(ui.painter(), ui.ctx(), rect, &title, &sub, p);
 
@@ -1032,6 +1478,19 @@ impl App {
             .show(ctx, |ui| {
                 self.page_fade = (self.page_fade + ctx.input(|i| i.stable_dt) * 6.0).min(1.0);
                 let fade = self.page_fade;
+                // Ambient background glows: two slow drifting accents behind the page.
+                let area = ui.max_rect();
+                let t = self.time;
+                let c1 = Pos2::new(
+                    area.right() - 140.0 + (t * 0.07).sin() * 50.0,
+                    area.top() + 30.0 + (t * 0.11).cos() * 25.0,
+                );
+                theme::radial_glow(ui.painter(), c1, 420.0, p.accent, 0.055);
+                let c2 = Pos2::new(
+                    area.left() + 120.0 + (t * 0.05).cos() * 60.0,
+                    area.bottom() - 70.0 + (t * 0.09).sin() * 30.0,
+                );
+                theme::radial_glow(ui.painter(), c2, 460.0, p.accent2, 0.045);
                 ui.scope(|ui| {
                     ui.multiply_opacity(fade);
                     ui.add_space((1.0 - fade) * 10.0);
@@ -1079,17 +1538,31 @@ impl App {
             theme::section_title(ui, "YouTube link", p);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let w = (ui.available_width() - 136.0).max(180.0);
-                ui.allocate_ui(Vec2::new(w, 38.0), |ui| {
-                    text_input(
-                        ui,
-                        p,
-                        &mut self.yt.url,
-                        "https://www.youtube.com/watch?v=...",
-                        false,
-                    );
-                });
-                ui.add_space(10.0);
+                let w = (ui.available_width() - 310.0).max(190.0);
+                let resp = text_input_w(
+                    ui,
+                    p,
+                    &mut self.yt.url,
+                    "Paste a YouTube link…",
+                    w,
+                );
+                if !self.yt_focus {
+                    resp.request_focus();
+                    self.yt_focus = true;
+                }
+                ui.add_space(8.0);
+                if theme::secondary_button(ui, "Paste", 62.0, p).clicked() {
+                    if let Some(cb) = self.clipboard.as_mut() {
+                        if let Ok(t) = cb.get_text() {
+                            self.yt.url = t.trim().to_string();
+                        }
+                    }
+                }
+                ui.add_space(6.0);
+                if theme::secondary_button(ui, "Clear", 58.0, p).clicked() {
+                    self.yt.url.clear();
+                }
+                ui.add_space(8.0);
                 let label = if self.yt.probing { "Fetching…" } else { "Fetch info" };
                 if theme::primary_button(ui, label, 126.0, p).clicked() && !self.yt.probing {
                     self.yt.start_probe();
@@ -1500,13 +1973,41 @@ impl App {
         color: Color32,
         icon: Icon,
     ) {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 84.0), Sense::hover());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 84.0), Sense::hover());
+        let hov = ui.ctx().animate_bool_with_time(
+            ui.id().with(("statcard", label)),
+            resp.hovered(),
+            0.18,
+        );
+        let rect = rect.translate(Vec2::new(0.0, -2.0 * hov));
+        if hov > 0.01 {
+            theme::radial_glow(
+                ui.painter(),
+                Pos2::new(rect.right() - 30.0, rect.top() + 20.0),
+                150.0,
+                color,
+                0.07 * hov,
+            );
+        }
         ui.painter().rect_filled(rect, Rounding::same(14.0), p.card);
         ui.painter()
-            .rect_stroke(rect, Rounding::same(14.0), Stroke::new(1.0, p.border));
-        let circle = Rect::from_min_size(
-            Pos2::new(rect.right() - 52.0, rect.top() + 14.0),
-            Vec2::new(38.0, 38.0),
+            .rect_stroke(
+                rect,
+                Rounding::same(14.0),
+                Stroke::new(1.0, lerp_color(p.border, color.gamma_multiply(0.55), hov)),
+            );
+        let bar_w = rect.width() * 0.34 * hov;
+        if bar_w > 1.0 {
+            let bar = Rect::from_min_size(
+                Pos2::new(rect.left() + 16.0, rect.bottom() - 1.0),
+                Vec2::new(bar_w, 2.0),
+            );
+            theme::gradient_rect(ui.painter(), bar, Rounding::same(1.0), color, p.accent2);
+        }
+        let cs = 38.0 + 4.0 * hov;
+        let circle = Rect::from_center_size(
+            Pos2::new(rect.right() - 33.0, rect.top() + 33.0),
+            Vec2::new(cs, cs),
         );
         ui.painter()
             .rect_filled(circle, Rounding::same(11.0), color.gamma_multiply(0.14));
@@ -3074,6 +3575,16 @@ impl eframe::App for App {
 
         self.poll_file_dialog();
         self.poll_clipboard();
+        if !self.ext_installed {
+            if let Some(tx) = self.ext_drop_tx.take() {
+                if crate::drop_target::install(tx.clone()) {
+                    self.ext_installed = true;
+                } else {
+                    self.ext_drop_tx = Some(tx);
+                }
+            }
+        }
+        self.poll_dropped(ctx);
         self.detect_completions();
         self.update_smooth(dt);
 
@@ -3114,6 +3625,8 @@ impl eframe::App for App {
         self.ui_status(ctx, &p);
         self.ui_central(ctx, &p);
         self.ui_add_dialog(ctx, &p);
+        self.ui_drop_dialog(ctx, &p);
+        self.ui_drop_overlay(ctx, &p);
         self.ui_clipboard_bar(ctx, &p);
         self.ui_toasts(ctx, &p);
         self.ui_delete_confirm(ctx, &p);
@@ -3132,7 +3645,12 @@ impl eframe::App for App {
             .snapshot()
             .iter()
             .any(|t| t.status().active() || t.status() == Status::Queued);
-        let animated = busy || self.add.open || !self.toasts.is_empty() || self.clip_pending.is_some();
+        let animated = busy
+            || self.add.open
+            || self.drop.open
+            || self.drop.hover
+            || !self.toasts.is_empty()
+            || self.clip_pending.is_some();
         ctx.request_repaint_after(Duration::from_millis(if animated { 16 } else { 220 }));
     }
 }
@@ -3146,6 +3664,7 @@ pub fn run(args: Vec<String>) {
     let mut adds: Vec<String> = Vec::new();
     let mut add_files: Vec<String> = Vec::new();
     let mut start_minimized = false;
+    let mut drop_files: Vec<String> = Vec::new();
     let mut yt_cmd: Option<(String, String)> = None;
     let mut yt_dir = String::new();
     let mut yt_quality = String::new();
@@ -3201,6 +3720,12 @@ pub fn run(args: Vec<String>) {
                 i += 1;
                 if let Some(f) = args.get(i) {
                     add_files.push(f.clone());
+                }
+            }
+            "--drop-file" | "--drop" => {
+                i += 1;
+                if let Some(f) = args.get(i) {
+                    drop_files.push(f.clone());
                 }
             }
             _ => {}
@@ -3272,9 +3797,11 @@ pub fn run(args: Vec<String>) {
             .with_inner_size([1220.0, 800.0])
             .with_min_inner_size([980.0, 640.0])
             .with_title("IDM-RS — Download Manager")
-            .with_icon(icon),
+            .with_icon(icon)
+            .with_drag_and_drop(true),
         ..Default::default()
     };
+    let (drop_tx, drop_rx) = std::sync::mpsc::channel();
     let res = eframe::run_native(
         "IDM-RS",
         opts,
@@ -3288,6 +3815,8 @@ pub fn run(args: Vec<String>) {
                 page,
                 dialog,
                 start_minimized,
+                drop_files,
+                (drop_tx, drop_rx),
             )))
         }),
     );

@@ -605,6 +605,22 @@ fn test_util() -> Outcome {
     }
 }
 
+fn test_drop_links() -> Outcome {
+    let shortcut = "[InternetShortcut]\r\nURL=https://example.com/a.zip\r\n";
+    let list = "https://a.test/one.bin\nhttp://b.test/two (mirror: https://c.test/three.zip).\nhttps://a.test/one.bin";
+    let u1 = util::extract_urls(shortcut);
+    let u2 = util::extract_urls(list);
+    let ok1 = u1 == vec!["https://example.com/a.zip".to_string()];
+    let ok2 = u2.len() == 3
+        && u2[1] == "http://b.test/two"
+        && u2[2] == "https://c.test/three.zip";
+    Outcome {
+        name: "drop link parsing (.url, lists, dedupe)",
+        ok: ok1 && ok2,
+        detail: format!("url={:?} list={:?}", u1, u2),
+    }
+}
+
 pub fn run_all() -> i32 {
     let stamp = util::now_secs();
     let base = std::env::temp_dir().join(format!("idmrs-selftest-{}", stamp));
@@ -621,6 +637,7 @@ pub fn run_all() -> i32 {
     outcomes.push(test_restart_resume(&base, &srv));
     outcomes.push(test_telemetry(&base, &srv));
     outcomes.push(test_util());
+    outcomes.push(test_drop_links());
 
     srv.stop.store(true, Ordering::Relaxed);
 

@@ -18,7 +18,12 @@ contains no IDM code.
 - **YouTube tab** (v1.1.0): paste a link, pick a format up to 4K/8K and queue it — any duration, no
   length cap. IDM-RS drives `yt-dlp.exe` for the signed stream URLs and `ffmpeg` to mux DASH
   video+audio; progress, speed and ETA land in the same UI.
-- Custom animated UI (eframe/egui): dark + light themes, sliding nav, shimmering progress,
+- **Drag and drop** (v1.2.0): drop one or many links (or a `.txt` / `.url` list) onto the window and a
+  picker opens with a checkbox per link, **Select all**, and **Download selected**. A custom OLE drop
+  target accepts browser link drags (text/URL formats) as well as files. Optional `--drop-file <path>`
+  feeds the same picker for tests and scripts.
+- Custom animated UI (eframe/egui, v1.3.0 polish): dark + light themes, ambient drifting glows,
+  sliding nav, hover-reactive stat cards, focus rings on inputs/buttons, shimmering progress,
   segment map, live speed sparkline, toasts, modal transitions.
 
 ## Screenshots
@@ -50,13 +55,14 @@ Command line:
 | Flag | Meaning |
 |---|---|
 | `--add <url>` (or `--url`) | Queue a download and start it (repeatable; useful for browser buttons/scripts). |
-| `--selftest` | Run the 8 end-to-end engine tests against a local HTTP server; writes `selftest.log` and exits with a status code. |
+| `--selftest` | Run the 10 self-tests (engine + helpers + drop-link parsing) against a local HTTP server; writes `selftest.log` and exits with a status code. |
 | `--shot <file.png>` | Render the UI, save a screenshot, exit (used for visual QA). |
 | `--demo` | Isolated demo profile with sample rows (temp data dir; never touches real downloads). |
 | `--smoke <seconds>` | Close automatically after N seconds. |
 | `--native-host` | Internal: native-messaging host mode used by the browser extension (stdio, length-prefixed JSON). |
 | `--add-file <json>` | Internal: queue downloads from a JSON payload (used by the native host when the app is not running). |
 | `--minimized` | Start minimized (used by the Windows Run key). |
+| `--drop-file <path>` | Seed the dropped-links picker from a file (repeatable; for tests/automation). |
 | `--yt-check <url>` | Probe a YouTube (or any yt-dlp supported) link and print title/duration/formats, then exit. |
 | `--yt-get <url>` | Probe and download through the YouTube engine; combine with `--yt-dir <dir>`, `--yt-quality 1080`, `--yt-proxy http://127.0.0.1:10808`. |
 

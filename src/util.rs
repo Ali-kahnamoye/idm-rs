@@ -113,6 +113,82 @@ pub fn is_http_url(s: &str) -> bool {
     s.starts_with("http://") || s.starts_with("https://")
 }
 
+/// Decode dropped text payloads: UTF-8 (with or without BOM) or UTF-16LE.
+pub fn decode_text(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let b = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        &bytes[3..]
+    } else {
+        bytes
+    };
+    if b.len() >= 2 && b[0] == 0xFF && b[1] == 0xFE {
+        let units: Vec<u16> = b[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return Some(String::from_utf16_lossy(&units));
+    }
+    std::str::from_utf8(b).ok().map(|s| s.to_string())
+}
+
+/// Pull every http(s) URL out of arbitrary text (.url shortcuts, .txt lists, HTML, ...).
+/// Keeps order, removes duplicates and trailing punctuation.
+pub fn extract_urls(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+    while idx < text.len() {
+        let Some(rel) = text[idx..].find("http") else {
+            break;
+        };
+        let start = idx + rel;
+        let head = text.get(start..start + 8).unwrap_or("").to_ascii_lowercase();
+        let is_http = head.starts_with("http://");
+        let is_https = head.starts_with("https://");
+        if !is_http && !is_https {
+            idx = start + 4;
+            continue;
+        }
+        let mut end = start;
+        for (off, ch) in text[start..].char_indices() {
+            let stop = ch.is_whitespace()
+                || matches!(ch, '"' | '\'' | '<' | '>' | '`' | '\\' | '|' | '^' | '\0');
+            if stop {
+                break;
+            }
+            end = start + off + ch.len_utf8();
+        }
+        let mut url = &text[start..end];
+        loop {
+            let Some(last) = url.chars().last() else { break };
+            if matches!(last, '.' | ',' | ';' | ':') {
+                url = &url[..url.len() - last.len_utf8()];
+                continue;
+            }
+            if matches!(last, ')' | ']' | '}') {
+                let open = match last {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
+                let opens = url.matches(open).count();
+                let closes = url.matches(last).count();
+                if closes > opens {
+                    url = &url[..url.len() - last.len_utf8()];
+                    continue;
+                }
+            }
+            break;
+        }
+        if url.len() > 8 && is_http_url(url) && !out.iter().any(|u| u == url) {
+            out.push(url.to_string());
+        }
+        idx = end.max(start + 4);
+    }
+    out
+}
+
 pub fn host_of(u: &str) -> String {
     url::Url::parse(u)
         .ok()

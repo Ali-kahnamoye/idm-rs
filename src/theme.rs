@@ -222,6 +222,30 @@ pub fn apply_visuals(ctx: &Context, p: &Palette) {
 }
 
 /// Horizontal gradient inside a rounded rect (solid caps, mesh center).
+/// Smooth radial glow rendered as a single triangle fan (no banding).
+pub fn radial_glow(painter: &Painter, center: Pos2, radius: f32, color: Color32, strength: f32) {
+    let mut mesh = egui::Mesh::default();
+    let inner = Color32::from_rgba_unmultiplied(
+        color.r(),
+        color.g(),
+        color.b(),
+        (strength.clamp(0.0, 1.0) * 255.0) as u8,
+    );
+    let outer = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
+    mesh.colored_vertex(center, inner);
+    let n = 40usize;
+    for i in 0..n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        mesh.colored_vertex(center + Vec2::new(a.cos(), a.sin()) * radius, outer);
+    }
+    for i in 0..n {
+        let i1 = 1 + i as u32;
+        let i2 = 1 + ((i + 1) % n) as u32;
+        mesh.add_triangle(0, i1, i2);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 pub fn gradient_rect(
     painter: &Painter,
     rect: Rect,
@@ -730,6 +754,13 @@ pub fn primary_button(ui: &mut Ui, text: &str, width: f32, p: &Palette) -> Respo
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            r.expand(3.5),
+            Rounding::same(13.0),
+            Stroke::new(2.0, p.accent.gamma_multiply(0.85)),
+        );
+    }
     resp
 }
 
@@ -738,12 +769,14 @@ pub fn secondary_button(ui: &mut Ui, text: &str, width: f32, p: &Palette) -> Res
     let hov = ui
         .ctx()
         .animate_bool_with_time(ui.id().with(("sbtn", text)), resp.hovered(), 0.14);
+    let press = if resp.is_pointer_button_down_on() { 0.985 } else { 1.0 };
+    let r = rect.shrink((1.0 - press) * 2.2);
     let bg = lerp_color(p.card, p.card_hover, hov);
     let border = lerp_color(p.border, p.accent.gamma_multiply(0.5), hov);
     ui.painter()
-        .rect_filled(rect, Rounding::same(10.0), bg);
+        .rect_filled(r, Rounding::same(10.0), bg);
     ui.painter()
-        .rect_stroke(rect, Rounding::same(10.0), Stroke::new(1.0, border));
+        .rect_stroke(r, Rounding::same(10.0), Stroke::new(1.0, border));
     text_center(
         ui.painter(),
         ui.ctx(),

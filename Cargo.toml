@@ -1,6 +1,6 @@
 [package]
 name = "idm-rs"
-version = "1.1.2"
+version = "1.3.0"
 edition = "2021"
 description = "IDM-RS - a fast, lightweight segmented download manager in Rust"
 
@@ -24,6 +24,19 @@ rfd = "0.15"
 arboard = "3"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 png = "0.17"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Ole",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+] }
 
 [build-dependencies]
 winresource = "0.1"
